@@ -22,7 +22,7 @@ import { HIDE_PARTNER_IDENTITIES } from '../config/siteConfig';
 import { partners, partnerLogo } from '../data/partners';
 import { useAuth } from '../context/AuthContext';
 import { fieldClass } from '../lib/formStyles';
-import { describeCancellation, formatDrawingDate, upcomingEntriesBySubscription } from '../lib/membership';
+import { describeCancellation, formatDrawingDate, upcomingEntriesBySubscription, nextDrawingByCircle, describeCircle } from '../lib/membership';
 
 // Display-only; authoritative pricing lives server-side in process_checkout.
 const TIER_DISPLAY = {
@@ -94,6 +94,7 @@ const AccountPage = () => {
   const [cancellingId, setCancellingId] = useState(null);
   const [cancelFeedback, setCancelFeedback] = useState(null);
   const [upcomingEntries, setUpcomingEntries] = useState({});
+  const [circleDrawings, setCircleDrawings] = useState({});
   const [resumingId, setResumingId] = useState(null);
 
   const [changePlanId, setChangePlanId] = useState(null); // sub whose plan-picker is open
@@ -145,7 +146,7 @@ const AccountPage = () => {
     // RLS restricts this to rows where user_id = auth.uid().
     const { data, error } = await supabase
       .from('Subscriptions')
-      .select('id, tier, status, display_name, is_anonymous, phone, address, city, state, zip_code, created_at, communities(name)')
+      .select('id, tier, status, circle_id, display_name, is_anonymous, phone, address, city, state, zip_code, created_at, communities(name), circles(circle_number, status, current_members, filled_at)')
       .order('created_at', { ascending: true });
     if (error) {
       setSubsError('Could not load your membership. Please refresh the page.');
@@ -163,6 +164,20 @@ const AccountPage = () => {
       if (!entriesError) setUpcomingEntries(upcomingEntriesBySubscription(entries));
     } catch {
       /* non-fatal */
+    }
+
+    // Best effort: each circle's next drawing date (the schedule is public).
+    const circleIds = [...new Set((data || []).map((s) => s.circle_id).filter(Boolean))];
+    if (circleIds.length) {
+      try {
+        const { data: drawings, error: drawingsError } = await supabase
+          .from('drawings')
+          .select('circle_id, drawing_date, kind, status')
+          .in('circle_id', circleIds);
+        if (!drawingsError) setCircleDrawings(nextDrawingByCircle(drawings));
+      } catch {
+        /* non-fatal */
+      }
     }
   }, []);
 
@@ -472,12 +487,35 @@ const AccountPage = () => {
                       </span>
                     </div>
 
+                    {(() => {
+                      const info = sub.status !== 'cancelled' ? describeCircle(sub.circles, circleDrawings[sub.circle_id]) : null;
+                      if (!info) return null;
+                      return (
+                        <div className="mt-4 rounded-xl bg-slate-50 border border-slate-100 px-3.5 py-3">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-black text-slate-700">{info.name}</span>
+                            <span className="text-[0.5625rem] font-black uppercase tracking-widest px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-500">{info.status}</span>
+                          </div>
+                          <p className="text-[0.6875rem] md:text-xs text-slate-500 font-medium mt-1 leading-relaxed">{info.detail}</p>
+                          {info.progress !== null && (
+                            <div className="mt-2 h-1.5 rounded-full bg-slate-200 overflow-hidden" role="progressbar" aria-valuemin={0} aria-valuemax={400} aria-valuenow={Math.round(info.progress * 400)} aria-label={`${info.name} members`}>
+                              <div className="h-full bg-indigo-600 rounded-full" style={{ width: `${Math.max(2, Math.round(info.progress * 100))}%` }} />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+
                     {sub.status === 'cancelling' && (
                       <div className="mt-4 pt-4 border-t border-slate-100">
                         <p className="text-xs md:text-[0.8125rem] text-slate-600 font-medium leading-relaxed mb-3">
-                          You've cancelled and won't be charged again. You're still in the{' '}
-                          {upcomingEntries[sub.id]?.date ? `${formatDrawingDate(upcomingEntries[sub.id].date)} ` : 'next '}
-                          drawing you've already paid for, and your membership ends after it.
+                          You've cancelled and won't be charged again. You're still in{' '}
+                          {upcomingEntries[sub.id]?.date
+                            ? `the ${formatDrawingDate(upcomingEntries[sub.id].date)} drawing`
+                            : upcomingEntries[sub.id]
+                              ? "your circle's first drawing"
+                              : 'the next drawing'}
+                          , which you've already paid for, and your membership ends after it.
                         </p>
                         <button
                           onClick={() => handleResume(sub.id)}

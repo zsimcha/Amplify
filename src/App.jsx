@@ -23,6 +23,7 @@ import TermsContent from './components/TermsContent';
 import ReferralProgramContent from './components/ReferralProgramContent';
 import DisclosuresContent from './components/DisclosuresContent';
 import WinnersListContent from './components/WinnersListContent';
+import DrawingSchedule from './components/DrawingSchedule';
 import SecondaryNavbar from './components/layout/SecondaryNavbar';
 import Footer from './components/layout/Footer';
 
@@ -204,7 +205,7 @@ function App() {
         <Route path="/welcome" element={<EmailConfirmedPage />} />
         <Route path="/account" element={<AccountPage />} />
 
-        <Route path="/rules" element={<LegalPageLayout title="Official Sweepstakes Rules"><RulesContent /><DrawingAddendumContent /></LegalPageLayout>} />
+        <Route path="/rules" element={<LegalPageLayout title="Official Sweepstakes Rules"><DrawingSchedule /><RulesContent /><DrawingAddendumContent /></LegalPageLayout>} />
         {/* The Official Rules themselves cite https://amplifygive.com/official-rules as their own
             canonical URL (Master Rules §1, §24, §25; Terms §9) — /rules is the actual route, so this
             alias keeps that citation from 404ing without duplicating the page under two routes. */}

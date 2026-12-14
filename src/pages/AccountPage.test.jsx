@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   useAuth: vi.fn(),
   order: vi.fn(),
   entries: vi.fn(),
+  drawings: vi.fn(),
   rpc: vi.fn(),
   updateUser: vi.fn(),
   signOut: vi.fn(),
@@ -27,9 +28,11 @@ vi.mock('../context/AuthContext', () => ({ useAuth: () => mocks.useAuth() }));
 
 vi.mock('../lib/supabase', () => ({
   supabase: {
-    from: (table) => (table === 'drawing_entries'
-      ? { select: () => mocks.entries() }
-      : { select: () => ({ order: mocks.order }) }),
+    from: (table) => {
+      if (table === 'drawing_entries') return { select: () => mocks.entries() };
+      if (table === 'drawings') return { select: () => ({ in: mocks.drawings }) };
+      return { select: () => ({ order: mocks.order }) };
+    },
     rpc: mocks.rpc,
     auth: { updateUser: mocks.updateUser, signOut: mocks.signOut },
   },
@@ -101,6 +104,7 @@ beforeEach(() => {
   mocks.useAuth.mockReturnValue({ user: USER, loading: false });
   mocks.order.mockResolvedValue({ data: [sub()], error: null });
   mocks.entries.mockResolvedValue({ data: [], error: null });
+  mocks.drawings.mockResolvedValue({ data: [], error: null });
   mocks.rpc.mockResolvedValue({ data: null, error: null });
   mocks.updateUser.mockResolvedValue({ error: null });
   mocks.signOut.mockResolvedValue({ error: null });
@@ -212,7 +216,7 @@ describe('AccountPage cancellation', () => {
     await renderLoaded();
     await userEvent.click(await screen.findByText('Cancel membership'));
     await userEvent.click(screen.getByText('Cancel my membership'));
-    expect(await screen.findByText(/You're still in the drawing on December 7, 2026 you've already paid for/)).toBeInTheDocument();
+    expect(await screen.findByText(/You're still in the drawing on December 7, 2026, which you've already paid for/)).toBeInTheDocument();
   });
 
   it('dismisses the retention modal without cancelling', async () => {
@@ -562,7 +566,7 @@ describe('AccountPage pending cancellation', () => {
     await renderLoaded();
 
     expect(screen.getByText('Ending')).toBeInTheDocument();
-    expect(await screen.findByText(/still in the December 7, 2026 drawing you've already paid for/)).toBeInTheDocument();
+    expect(await screen.findByText(/still in the December 7, 2026 drawing, which you've already paid for/)).toBeInTheDocument();
     // No cancel button for a membership that's already ending.
     expect(screen.queryByText('Cancel membership')).not.toBeInTheDocument();
 
@@ -584,5 +588,25 @@ describe('AccountPage pending cancellation', () => {
     mocks.entries.mockResolvedValue({ data: null, error: { message: 'relation "drawing_entries" does not exist' } });
     await renderLoaded();
     expect(screen.getByText(/Springfield · \$500\/month/)).toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe('AccountPage circle status', () => {
+  it("shows the member's circle, how full it is, and when its drawing is", async () => {
+    mocks.order.mockResolvedValue({ data: [sub({ circle_id: 13, circles: { circle_number: 1, status: 'filling', current_members: 212, filled_at: null } })], error: null });
+    await renderLoaded();
+    expect(screen.getByText('Circle 1')).toBeInTheDocument();
+    expect(screen.getByText('Filling')).toBeInTheDocument();
+    expect(screen.getByText(/212 of 400 members · First drawing is scheduled when the circle reaches 400/)).toBeInTheDocument();
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '212');
+  });
+
+  it('shows the next drawing date for an active circle', async () => {
+    mocks.order.mockResolvedValue({ data: [sub({ circle_id: 13, circles: { circle_number: 1, status: 'active', current_members: 398 } })], error: null });
+    mocks.drawings.mockResolvedValue({ data: [{ circle_id: 13, drawing_date: '2027-01-05', kind: 'monthly', status: 'scheduled' }], error: null });
+    await renderLoaded();
+    expect(await screen.findByText('Next drawing January 5, 2027')).toBeInTheDocument();
+    expect(mocks.drawings).toHaveBeenCalledWith('circle_id', [13]);
   });
 });

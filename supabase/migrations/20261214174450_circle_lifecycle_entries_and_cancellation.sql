@@ -2,20 +2,30 @@
 -- Circle lifecycle, drawings and entries, cancellation, and account deletion
 --
 -- Seats and entries are tracked separately:
---   * a SEAT is a place in a Circle (max 400), held by an active member, or by
---     a 'cancelling' member until the drawing they've paid for is held;
+--   * a SEAT is one of a Circle's 400 places. It is held by an active member,
+--     and stays held by anyone who has already paid for the Circle's next
+--     drawing until that drawing is held: a member who cancels ('cancelling')
+--     or changes Tier (a row in seat_holds). So no drawing ever has more than
+--     400 paid entries (Official Rules §5: no more than 400 paid Participants).
 --   * an ENTRY is one paid ticket into one specific Drawing, created by a
---     Contribution (Official Rules §6). An entry stays with the drawing it was
---     bought for even if its owner later cancels or moves to another Circle.
+--     Contribution (Official Rules §6).
+--
+-- Moving members between Circles follows Official Rules §5 and §8:
+--   * no one is ever moved out of a Filling Circle;
+--   * no one is moved while holding an entry in a Drawing not yet held;
+--   * moves happen only after a Drawing is held, into Active Circles with
+--     room: longest-waiting Retired-Circle members first, then the
+--     earliest-joined member of a higher-numbered Active Circle;
+--   * any other open seat is simply filled by the next new member (initial
+--     assignment: lowest-numbered Filling or Active Circle with room).
 --
 -- Circle statuses (Official Rules §3, §8):
---   filling  -> has not held its first drawing. Reaching 400 members sets
---               filled_at and schedules the first drawing for the first
---               Drawing Date at least 14 days later (or the Backstop End Date,
---               whichever is earlier).
+--   filling  -> has not held its first drawing. Reaching 400 sets filled_at and
+--               schedules the first drawing for the first Drawing Date at least
+--               14 days later, or the Backstop End Date if that is earlier.
 --   active   -> held its first drawing after filling; monthly drawings follow.
---   retired  -> held its guaranteed first drawing without ever filling. Takes
---               no new members; its members move to Active Circles with room.
+--   retired  -> held its guaranteed first drawing without filling. Takes no new
+--               members; its members move to Active Circles as seats open.
 --   ("full" is no longer a status: it's just current_members = 400.)
 -- ============================================================================
 
@@ -26,11 +36,14 @@ create table if not exists public.program_settings (
   id                         boolean primary key default true check (id),
   drawing_day                smallint not null default 5 check (drawing_day between 1 and 28),
   min_days_fill_to_first_drawing smallint not null default 14 check (min_days_fill_to_first_drawing >= 0),
+  backstop_months            smallint check (backstop_months between 1 and 36),
   updated_at                 timestamptz not null default now()
 );
 comment on table public.program_settings is
   'Single row. drawing_day is the Official Rules "Drawing Date" (day of month; moved to the next weekday if it falls on a weekend). Holidays are not accounted for.';
 insert into public.program_settings (id) values (true) on conflict (id) do nothing;
+comment on column public.program_settings.backstop_months is
+  'If set, each new Circle gets a Backstop End Date this many months after it opens (rounded to a Drawing Date). Must match the Circle Launch Addenda. Null = set backstops by hand with set_circle_backstop().';
 alter table public.program_settings enable row level security;
 revoke all on public.program_settings from anon, authenticated;
 
@@ -126,26 +139,38 @@ create index if not exists drawing_entries_subscription_idx on public.drawing_en
 alter table public.drawings enable row level security;
 alter table public.drawing_entries enable row level security;
 revoke all on public.drawings, public.drawing_entries from anon, authenticated;
-grant select on public.drawings, public.drawing_entries to authenticated;
-drop policy if exists "Admins can view drawings" on public.drawings;
-create policy "Admins can view drawings" on public.drawings for select to authenticated using ((select public.is_admin()));
+
+-- Drawing dates are public: the Official Rules page posts each Circle's
+-- Drawing Date (Rules §8). The table holds no personal data.
+grant select on public.drawings to anon, authenticated;
+drop policy if exists "Anyone can view the drawing schedule" on public.drawings;
+create policy "Anyone can view the drawing schedule" on public.drawings for select to anon, authenticated using (true);
+
+-- Entries: admins see all; members see their own (My Account shows which
+-- already-paid drawing a cancelled membership is still entered in).
+grant select on public.drawing_entries to authenticated;
 drop policy if exists "Admins can view entries" on public.drawing_entries;
 create policy "Admins can view entries" on public.drawing_entries for select to authenticated using ((select public.is_admin()));
--- Members can see their own entries and the drawings they're in (My Account
--- shows which already-paid drawing a cancelled membership is still entered in).
 drop policy if exists "Members can view their own entries" on public.drawing_entries;
 create policy "Members can view their own entries" on public.drawing_entries for select to authenticated
   using (exists (
     select 1 from public."Subscriptions" s
     where s.id = drawing_entries.subscription_id and s.user_id = (select auth.uid())
   ));
-drop policy if exists "Members can view drawings they are entered in" on public.drawings;
-create policy "Members can view drawings they are entered in" on public.drawings for select to authenticated
-  using (exists (
-    select 1 from public.drawing_entries e
-    join public."Subscriptions" s on s.id = e.subscription_id
-    where e.drawing_id = drawings.id and s.user_id = (select auth.uid())
-  ));
+
+-- Seats still held in a former Circle by a member who changed Tier after
+-- paying for that Circle's next drawing. Released when that drawing is held.
+create table if not exists public.seat_holds (
+  circle_id       integer not null references public.circles(id),
+  subscription_id bigint  not null references public."Subscriptions"(id),
+  drawing_id      bigint  not null references public.drawings(id),
+  created_at      timestamptz not null default now(),
+  primary key (circle_id, subscription_id)
+);
+comment on table public.seat_holds is
+  'A seat kept in a former Circle until the drawing the member already paid for there is held (Tier changes). Keeps paid entries per drawing <= 400.';
+alter table public.seat_holds enable row level security;
+revoke all on public.seat_holds from anon, authenticated;
 
 -- Every circle gets its first-drawing row up front, so first contributions
 -- have somewhere to attach.
@@ -323,9 +348,13 @@ create or replace function public.claim_circle_seat(
 language plpgsql
 set search_path to ''
 as $$
+declare
+  v_months integer;
 begin
   perform public.lock_circle_tier(p_tier);
 
+  -- Initial assignment (Rules §5): lowest-numbered Filling or Active circle
+  -- in the tier with an open seat, else a new circle.
   select c.id, c.circle_number into o_circle_id, o_circle_number
   from public.circles c
   where c.tier = p_tier and c.status in ('filling', 'active') and c.current_members < 400
@@ -343,6 +372,14 @@ begin
     returning id into o_circle_id;
 
     insert into public.drawings (circle_id, kind) values (o_circle_id, 'first');
+
+    select backstop_months into v_months from public.program_settings where id;
+    if v_months is not null then
+      update public.circles
+      set backstop_end_date = public.drawing_date_on_or_after((public.amplify_today() + make_interval(months => v_months))::date)
+      where id = o_circle_id;
+      perform public.schedule_first_drawing(o_circle_id);
+    end if;
   end if;
 
   update public.circles set current_members = current_members + 1 where id = o_circle_id;
@@ -350,63 +387,82 @@ begin
 end;
 $$;
 
--- Free one seat, then fill it by moving a waiting member up:
---   1. someone in a Retired circle of the tier waiting for room, longest first;
---   2. otherwise the earliest-joined member of a higher-numbered Filling circle.
--- The move cascades: the seat that member left is refilled the same way.
--- A moved member's existing entries stay with the drawings they were bought for.
+-- Free one seat. Nobody is moved here: the seat goes to the next new member
+-- (initial assignment), and moves between circles happen only after a drawing
+-- is held (fill_open_seats), per Official Rules §5.
 create or replace function public.release_circle_seat(p_circle_id integer)
 returns void
 language plpgsql
 set search_path to ''
 as $$
 declare
-  v_tier        text;
-  v_dest        integer := p_circle_id;
-  v_dest_number integer;
-  v_dest_status text;
-  v_sub         bigint;
-  v_src         integer;
-  v_src_status  text;
-  v_guard       integer := 0;
+  v_tier text;
 begin
   select c.tier into v_tier from public.circles c where c.id = p_circle_id;
   if v_tier is null then
     return;
   end if;
   perform public.lock_circle_tier(v_tier);
-
   update public.circles set current_members = greatest(current_members - 1, 0) where id = p_circle_id;
+end;
+$$;
+
+-- After a drawing is held: fill open seats in Active circles, lowest-numbered
+-- first, with (1) the longest-waiting member of a Retired circle in the tier,
+-- else (2) the earliest-joined member of a higher-numbered Active circle.
+-- Never moves anyone out of a Filling circle, and never moves anyone who
+-- holds an entry in a drawing that hasn't been held yet (Rules §5, §8).
+-- Returns how many members moved.
+create or replace function public.fill_open_seats(p_tier text)
+returns integer
+language plpgsql
+set search_path to ''
+as $$
+declare
+  v_dest_id     integer;
+  v_dest_number integer;
+  v_sub         bigint;
+  v_src         integer;
+  v_moved       integer := 0;
+  v_guard       integer := 0;
+begin
+  perform public.lock_circle_tier(p_tier);
 
   loop
     v_guard := v_guard + 1;
-    exit when v_guard > 10000;
+    exit when v_guard > 100000;
 
-    select c.circle_number, c.status into v_dest_number, v_dest_status
-    from public.circles c where c.id = v_dest;
-    exit when v_dest_status not in ('filling', 'active');
+    select c.id, c.circle_number into v_dest_id, v_dest_number
+    from public.circles c
+    where c.tier = p_tier and c.status = 'active' and c.current_members < 400
+    order by c.circle_number
+    limit 1
+    for update;
+    exit when v_dest_id is null;
 
-    select s.id, s.circle_id, c.status into v_sub, v_src, v_src_status
+    select s.id, s.circle_id into v_sub, v_src
     from public."Subscriptions" s
     join public.circles c on c.id = s.circle_id
     where s.status = 'active'
-      and c.tier = v_tier
-      and c.id <> v_dest
-      and (c.status = 'retired' or (c.status = 'filling' and c.circle_number > v_dest_number))
+      and c.tier = p_tier
+      and (c.status = 'retired' or (c.status = 'active' and c.circle_number > v_dest_number))
+      and not exists (
+        select 1 from public.drawing_entries e
+        join public.drawings d on d.id = e.drawing_id
+        where e.subscription_id = s.id and d.status = 'scheduled'
+      )
     order by (c.status = 'retired') desc, s.created_at asc, s.id asc
     limit 1
     for update of s;
-
     exit when v_sub is null;
 
-    update public."Subscriptions" set circle_id = v_dest where id = v_sub;
-    update public.circles set current_members = current_members + 1 where id = v_dest;
+    update public."Subscriptions" set circle_id = v_dest_id where id = v_sub;
+    update public.circles set current_members = current_members + 1 where id = v_dest_id;
     update public.circles set current_members = greatest(current_members - 1, 0) where id = v_src;
-    perform public.note_circle_fill(v_dest);
-
-    exit when v_src_status = 'retired';  -- retired circles don't take members back
-    v_dest := v_src;
+    v_moved := v_moved + 1;
   end loop;
+
+  return v_moved;
 end;
 $$;
 
@@ -431,12 +487,11 @@ $$;
 
 -- Cancel a membership (Rules §6, §17: stops all future charges and entries,
 -- keeps any entry already paid for).
---   * Active circle, and they've paid for its upcoming drawing: 'cancelling'.
---     They keep their seat until that drawing is held, then mark_drawing_held()
---     ends the membership and the seat opens.
---   * Otherwise (Filling circle, or nothing paid for the next drawing):
---     'cancelled' now, and the seat opens immediately. Any entry they hold in
---     a not-yet-held drawing still counts.
+--   * Already paid for their circle's next drawing (always true in a Filling
+--     circle, whose members paid for its first drawing when they joined):
+--     'cancelling'. They keep their seat and entry until that drawing is held;
+--     mark_drawing_held() then ends the membership and frees the seat.
+--   * Nothing paid for the next drawing: 'cancelled' now, seat freed now.
 create or replace function public.cancel_subscription(p_subscription_id bigint)
 returns json
 language plpgsql
@@ -447,7 +502,6 @@ declare
   v_tier          text;
   v_status        text;
   v_circle_id     integer;
-  v_circle_status text;
   v_hold          boolean := false;
   v_new_status    text;
   v_entry         record;
@@ -468,8 +522,7 @@ begin
   if v_status in ('cancelling', 'cancelled') then
     v_new_status := v_status;  -- already done; idempotent
   elsif v_status = 'active' and v_circle_id is not null then
-    select c.status into v_circle_status from public.circles c where c.id = v_circle_id;
-    v_hold := v_circle_status = 'active' and exists (
+    v_hold := exists (
       select 1
       from public.drawing_entries e
       join public.drawings d on d.id = e.drawing_id
@@ -627,16 +680,8 @@ $$;
 -- ---------------------------------------------------------------------------
 -- After a drawing is held
 -- ---------------------------------------------------------------------------
--- Run this once the winners for a drawing have been selected. It:
---   1. marks the drawing held (its entries are now spent, Rules §6);
---   2. for a first drawing: the circle becomes Active if it ever filled,
---      otherwise Retired (Rules §8);
---   3. ends every 'cancelling' membership in the circle that was only waiting
---      for this drawing, opening their seats (and moving waiting members up);
---   4. for a Retired circle: moves its members into Active circles of the
---      tier with room, in join order; anyone left waits and is moved first
---      when a seat opens;
---   5. for an Active circle: creates the next monthly drawing.
+-- Run this once the winners for a drawing have been selected. Steps are
+-- numbered in the function body.
 create or replace function public.mark_drawing_held(p_drawing_id bigint)
 returns json
 language plpgsql
@@ -648,9 +693,9 @@ declare
   v_circle_stat text;
   v_filled_at   timestamptz;
   v_sub         record;
-  v_target      integer;
   v_finalized   integer := 0;
-  v_reassigned  integer := 0;
+  v_released    integer := 0;
+  v_moved       integer := 0;
   v_waiting     integer := 0;
   v_next        bigint;
 begin
@@ -671,8 +716,11 @@ begin
   select c.tier, c.filled_at into v_tier, v_filled_at from public.circles c where c.id = v_drawing.circle_id;
   perform public.lock_circle_tier(v_tier);
 
+  -- 1. The drawing's entries are now spent (Rules §6).
   update public.drawings set status = 'held', held_at = now() where id = p_drawing_id;
 
+  -- 2. After a first drawing the circle becomes Active, or Retired if it
+  --    never filled (Rules §8).
   if v_drawing.kind = 'first' then
     if v_filled_at is not null then
       update public.circles set status = 'active', activated_at = now() where id = v_drawing.circle_id;
@@ -681,6 +729,8 @@ begin
     end if;
   end if;
 
+  -- 3. Members who cancelled after paying for this drawing: membership ends,
+  --    seat frees.
   for v_sub in
     select s.id, s.circle_id
     from public."Subscriptions" s
@@ -698,32 +748,31 @@ begin
     v_finalized := v_finalized + 1;
   end loop;
 
+  -- 4. Seats held for this drawing by members who changed Tier: free them.
+  with released as (
+    delete from public.seat_holds where drawing_id = p_drawing_id returning circle_id
+  ), counts as (
+    select circle_id, count(*)::integer as n from released group by circle_id
+  ), upd as (
+    update public.circles c
+    set current_members = greatest(c.current_members - counts.n, 0)
+    from counts
+    where c.id = counts.circle_id
+    returning counts.n
+  )
+  select coalesce(sum(n), 0) into v_released from upd;
+
+  -- 5. Fill open seats in Active circles (Retired members first).
+  v_moved := public.fill_open_seats(v_tier);
+
+  select count(*) into v_waiting
+  from public."Subscriptions" s
+  join public.circles c on c.id = s.circle_id
+  where c.tier = v_tier and c.status = 'retired' and s.status = 'active';
+
+  -- 6. Active circles get their next monthly drawing.
   select c.status into v_circle_stat from public.circles c where c.id = v_drawing.circle_id;
-
-  if v_circle_stat = 'retired' then
-    for v_sub in
-      select s.id from public."Subscriptions" s
-      where s.circle_id = v_drawing.circle_id and s.status = 'active'
-      order by s.created_at, s.id
-    loop
-      select c.id into v_target
-      from public.circles c
-      where c.tier = v_tier and c.status = 'active' and c.current_members < 400
-      order by c.circle_number
-      limit 1
-      for update;
-
-      if v_target is null then
-        v_waiting := v_waiting + 1;
-        continue;
-      end if;
-
-      update public."Subscriptions" set circle_id = v_target where id = v_sub.id;
-      update public.circles set current_members = current_members + 1 where id = v_target;
-      update public.circles set current_members = greatest(current_members - 1, 0) where id = v_drawing.circle_id;
-      v_reassigned := v_reassigned + 1;
-    end loop;
-  elsif v_circle_stat = 'active' then
+  if v_circle_stat = 'active' then
     v_next := public.open_drawing_for_circle(v_drawing.circle_id);
   end if;
 
@@ -731,8 +780,9 @@ begin
     'success', true,
     'circle_status', v_circle_stat,
     'cancellations_completed', v_finalized,
-    'members_reassigned', v_reassigned,
-    'members_waiting_for_room', v_waiting,
+    'tier_change_seats_released', v_released,
+    'members_moved', v_moved,
+    'retired_members_waiting_for_room', v_waiting,
     'next_drawing_id', v_next
   );
 end;
@@ -895,6 +945,7 @@ declare
     v_new_circle_id  INTEGER;
     v_new_circle_number INTEGER;
     v_new_tier_price NUMERIC;
+    v_hold_drawing   BIGINT;
 begin
     if p_new_tier = 'silver' then v_new_tier_price := 250;
     elsif p_new_tier = 'gold' then v_new_tier_price := 500;
@@ -933,15 +984,36 @@ begin
         return json_build_object('success', false, 'message', format('You already have a %s membership.', initcap(p_new_tier)));
     end if;
 
-    -- Phase 1: leave the old circle (members waiting move up behind them).
-    -- Any entry already paid for in the old circle's drawing still counts.
-    perform public.release_circle_seat(v_old_circle_id);
+    -- Phase 1: leave the old circle. If they've already paid for its next
+    -- drawing, that entry still counts and their seat stays held until the
+    -- drawing is held, so the drawing can't exceed 400 paid entries.
+    select d.id into v_hold_drawing
+    from public.drawing_entries e
+    join public.drawings d on d.id = e.drawing_id
+    where e.subscription_id = p_subscription_id and d.circle_id = v_old_circle_id and d.status = 'scheduled'
+    order by d.drawing_date nulls last
+    limit 1;
+
+    if v_hold_drawing is not null then
+        insert into public.seat_holds (circle_id, subscription_id, drawing_id)
+        values (v_old_circle_id, p_subscription_id, v_hold_drawing)
+        on conflict (circle_id, subscription_id) do nothing;
+    else
+        perform public.release_circle_seat(v_old_circle_id);
+    end if;
 
     -- Phase 2: join a circle in the new tier.
     select o_circle_id, o_circle_number into v_new_circle_id, v_new_circle_number
     from public.claim_circle_seat(p_new_tier);
 
     update public."Subscriptions" set tier = p_new_tier, circle_id = v_new_circle_id where id = p_subscription_id;
+
+    -- Back in a circle where they were still holding a seat: that held seat
+    -- becomes their seat again (don't count them twice).
+    delete from public.seat_holds where circle_id = v_new_circle_id and subscription_id = p_subscription_id;
+    if found then
+        update public.circles set current_members = greatest(current_members - 1, 0) where id = v_new_circle_id;
+    end if;
 
     -- Phase 3: vanity metrics move by net difference.
     update public.communities set
@@ -1024,12 +1096,17 @@ select c.id as circle_id,
        c.tier,
        c.circle_number,
        c.current_members as counter_value,
-       count(s.id) filter (where s.status in ('active', 'cancelling')) as real_seated_count,
-       c.current_members - count(s.id) filter (where s.status in ('active', 'cancelling')) as drift
+       coalesce(m.n, 0) + coalesce(h.n, 0) as real_seated_count,
+       c.current_members - coalesce(m.n, 0) - coalesce(h.n, 0) as drift
 from public.circles c
-left join public."Subscriptions" s on s.circle_id = c.id
-group by c.id, c.tier, c.circle_number, c.current_members
-having c.current_members <> count(s.id) filter (where s.status in ('active', 'cancelling'));
+left join (
+  select circle_id, count(*)::integer as n from public."Subscriptions"
+  where status in ('active', 'cancelling') group by circle_id
+) m on m.circle_id = c.id
+left join (
+  select circle_id, count(*)::integer as n from public.seat_holds group by circle_id
+) h on h.circle_id = c.id
+where c.current_members <> coalesce(m.n, 0) + coalesce(h.n, 0);
 
 -- Admin/service only, as before.
 revoke all on public.circle_reconciliation from anon, authenticated;
@@ -1069,6 +1146,7 @@ revoke all on function public.open_drawing_for_circle(integer) from public, anon
 revoke all on function public.record_contribution(bigint, text) from public, anon, authenticated;
 revoke all on function public.claim_circle_seat(text) from public, anon, authenticated;
 revoke all on function public.release_circle_seat(integer) from public, anon, authenticated;
+revoke all on function public.fill_open_seats(text) from public, anon, authenticated;
 revoke all on function public.next_entry_for(bigint) from public, anon, authenticated;
 revoke all on function public.cancel_subscription(bigint) from public, anon, authenticated;
 revoke all on function public.cancel_and_rebalance(integer, text) from public, anon, authenticated;
