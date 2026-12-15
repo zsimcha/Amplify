@@ -164,7 +164,7 @@ describe('AccountPage cancellation', () => {
 
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(screen.getByText('Before you go')).toBeInTheDocument();
-    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalledWith('cancel_my_subscription', expect.anything());
   });
 
   it('goes straight to the confirm prompt for silver, which has nothing lower to offer', async () => {
@@ -225,7 +225,7 @@ describe('AccountPage cancellation', () => {
     await userEvent.click(screen.getByLabelText('Close'));
 
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalledWith('cancel_my_subscription', expect.anything());
   });
 });
 
@@ -252,7 +252,7 @@ describe('AccountPage plan changes', () => {
   it('does not call the RPC until the change is confirmed', async () => {
     await openPlanPicker();
     await userEvent.click(screen.getByText('diamond'));
-    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalledWith('change_my_tier', expect.anything());
   });
 
   it('treats a { success: false } RPC payload as a failure and shows its message', async () => {
@@ -526,7 +526,7 @@ describe('AccountPage contact details', () => {
     await userEvent.click(screen.getByText('Save Details'));
 
     expect(screen.getByText('Enter a valid zip code.')).toBeInTheDocument();
-    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalledWith('update_my_contact_details', expect.anything());
   });
 
   it("surfaces the server's own message when a move fails the state age rule, and keeps the form open", async () => {
@@ -593,20 +593,22 @@ describe('AccountPage pending cancellation', () => {
 
 // ---------------------------------------------------------------------------
 describe('AccountPage circle status', () => {
-  it("shows the member's circle, how full it is, and when its drawing is", async () => {
-    mocks.order.mockResolvedValue({ data: [sub({ circle_id: 13, circles: { circle_number: 1, status: 'filling', current_members: 212, filled_at: null } })], error: null });
+  it("shows the member's circle and its backstop date, without member counts", async () => {
+    mocks.order.mockResolvedValue({ data: [sub({ circle_id: 13, circles: { circle_number: 1, status: 'filling', filled_at: null } })], error: null });
+    mocks.drawings.mockResolvedValue({ data: [{ circle_id: 13, drawing_date: '2027-03-05', kind: 'first', status: 'scheduled' }], error: null });
     await renderLoaded();
     expect(screen.getByText('Circle 1')).toBeInTheDocument();
     expect(screen.getByText('Filling')).toBeInTheDocument();
-    expect(screen.getByText(/212 of 400 members · First drawing is scheduled when the circle reaches 400/)).toBeInTheDocument();
-    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '212');
+    expect(await screen.findByText('First drawing no later than March 5, 2027, or sooner if the circle fills.')).toBeInTheDocument();
+    expect(screen.queryByText(/of 400/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
   });
 
-  it('shows the next drawing date for an active circle', async () => {
-    mocks.order.mockResolvedValue({ data: [sub({ circle_id: 13, circles: { circle_number: 1, status: 'active', current_members: 398 } })], error: null });
+  it('shows the next drawing date once the circle is active', async () => {
+    mocks.order.mockResolvedValue({ data: [sub({ circle_id: 13, circles: { circle_number: 1, status: 'active' } })], error: null });
     mocks.drawings.mockResolvedValue({ data: [{ circle_id: 13, drawing_date: '2027-01-05', kind: 'monthly', status: 'scheduled' }], error: null });
     await renderLoaded();
-    expect(await screen.findByText('Next drawing January 5, 2027')).toBeInTheDocument();
+    expect(await screen.findByText('Next drawing January 5, 2027.')).toBeInTheDocument();
     expect(mocks.drawings).toHaveBeenCalledWith('circle_id', [13]);
   });
 });

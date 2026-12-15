@@ -13,6 +13,7 @@ import LoginPage from './pages/LoginPage';
 import ResetPasswordPage from './pages/ResetPasswordPage';
 import EmailConfirmedPage from './pages/EmailConfirmedPage';
 import AccountPage from './pages/AccountPage';
+import AdminPage from './pages/admin/AdminPage';
 import NotFoundPage from './pages/NotFoundPage';
 import { AuthProvider } from './context/AuthContext';
 import { TIER_DATA } from './data/tierData';
@@ -87,6 +88,7 @@ const ROUTE_TITLES = {
   '/reset-password': 'Reset Password | Amplify',
   '/welcome': 'Email Confirmed | Amplify',
   '/account': 'My Account | Amplify',
+  '/admin': 'Admin | Amplify',
   '/rules': 'Official Rules | Amplify',
   '/privacy': 'Privacy Policy | Amplify',
   '/terms': 'Terms of Use | Amplify',
@@ -99,7 +101,7 @@ const ROUTE_TITLES = {
 // their URLs and aren't linked from the site yet (the referral program hasn't
 // launched; disclosures and the winners list are "coming soon" stubs).
 const NOINDEX_ROUTES = new Set([
-  '/checkout', '/login', '/reset-password', '/welcome', '/account',
+  '/checkout', '/login', '/reset-password', '/welcome', '/account', '/admin',
   '/referral', '/disclosures', '/winners',
 ]);
 
@@ -143,7 +145,8 @@ function App() {
     const fetchCommunities = async () => {
       const { data, error } = await supabase
         .from('communities')
-        .select('name, members, monthly, silver, gold, diamond')
+        // Names only: community member counters stay private for now.
+        .select('name')
         .order('name', { ascending: true });
 
       if (error) {
@@ -162,13 +165,7 @@ function App() {
       // Build the lookup map, ensuring General exists even if not in DB
       const communitiesMap = { 'General': { members: 0, monthly: 0, silver: 0, gold: 0, diamond: 0 } };
       data.forEach(c => {
-        communitiesMap[c.name] = {
-          members: c.members || 0,
-          monthly: c.monthly || 0,
-          silver: c.silver || 0,
-          gold: c.gold || 0,
-          diamond: c.diamond || 0,
-        };
+        communitiesMap[c.name] = { members: 0, monthly: 0, silver: 0, gold: 0, diamond: 0 };
       });
 
       setAppData(prev => ({
@@ -204,6 +201,7 @@ function App() {
         <Route path="/reset-password" element={<ResetPasswordPage />} />
         <Route path="/welcome" element={<EmailConfirmedPage />} />
         <Route path="/account" element={<AccountPage />} />
+        <Route path="/admin" element={<AdminPage />} />
 
         <Route path="/rules" element={<LegalPageLayout title="Official Sweepstakes Rules"><DrawingSchedule /><RulesContent /><DrawingAddendumContent /></LegalPageLayout>} />
         {/* The Official Rules themselves cite https://amplifygive.com/official-rules as their own

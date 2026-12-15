@@ -65,20 +65,21 @@ describe('nextDrawingByCircle', () => {
 });
 
 describe('describeCircle', () => {
-  it('shows progress for a filling circle with no date yet', () => {
-    const d = describeCircle({ circle_number: 1, status: 'filling', current_members: 212 }, { date: null, kind: 'first' });
-    expect(d).toEqual({ name: 'Circle 1', status: 'Filling', detail: '212 of 400 members · First drawing is scheduled when the circle reaches 400', progress: 0.53 });
+  it('never shows member counts', () => {
+    const d = describeCircle({ circle_number: 1, status: 'filling', current_members: 212 }, { date: '2027-03-05' });
+    expect(JSON.stringify(d)).not.toMatch(/212|400 members/);
   });
 
-  it('distinguishes a scheduled first drawing (filled) from a backstop date (not filled)', () => {
-    expect(describeCircle({ circle_number: 1, status: 'filling', current_members: 400, filled_at: '2026-12-10T00:00:00Z' }, { date: '2027-01-05' }).detail)
-      .toBe('400 of 400 members · First drawing January 5, 2027');
-    expect(describeCircle({ circle_number: 2, status: 'filling', current_members: 90, filled_at: null }, { date: '2027-03-05' }).detail)
-      .toBe('90 of 400 members · First drawing no later than March 5, 2027');
+  it('gives a filling circle its backstop date, or the scheduled date once it has filled', () => {
+    expect(describeCircle({ circle_number: 2, status: 'filling', filled_at: null }, { date: '2027-03-05' }).detail)
+      .toBe('First drawing no later than March 5, 2027, or sooner if the circle fills.');
+    expect(describeCircle({ circle_number: 1, status: 'filling', filled_at: '2026-12-10T00:00:00Z' }, { date: '2027-01-05' }).detail)
+      .toBe('Your circle is full. First drawing January 5, 2027.');
   });
 
   it('shows the next drawing for an active circle and explains a retired one', () => {
-    expect(describeCircle({ circle_number: 3, status: 'active', current_members: 398 }, { date: '2027-01-05' }).detail).toBe('Next drawing January 5, 2027');
-    expect(describeCircle({ circle_number: 4, status: 'retired', current_members: 12 }, null).status).toBe('Retired');
+    expect(describeCircle({ circle_number: 3, status: 'active' }, { date: '2027-01-05' }))
+      .toEqual({ name: 'Circle 3', status: 'Active', detail: 'Next drawing January 5, 2027.' });
+    expect(describeCircle({ circle_number: 4, status: 'retired' }, null).status).toBe('Retired');
   });
 });

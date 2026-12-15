@@ -54,31 +54,30 @@ export function nextDrawingByCircle(drawings) {
   return result;
 }
 
-// One-line summary of a member's circle for My Account and the public
-// schedule. `circle` is { circle_number, status, current_members, filled_at? }.
+// One-line summary of a member's circle for My Account. Deliberately shows no
+// member counts (kept private until there's traction to show).
+// `circle` is { circle_number, status, filled_at? }.
 export function describeCircle(circle, nextDrawing) {
   if (!circle) return null;
   const name = `Circle ${circle.circle_number}`;
   const date = nextDrawing?.date ? formatDrawingDate(nextDrawing.date) : null;
 
   if (circle.status === 'filling') {
-    const members = Math.min(circle.current_members ?? 0, 400);
-    let when;
-    if (date && circle.filled_at) when = `First drawing ${date}`;
-    else if (date) when = `First drawing no later than ${date}`;
-    else when = 'First drawing is scheduled when the circle reaches 400';
-    return { name, status: 'Filling', detail: `${members} of 400 members · ${when}`, progress: members / 400 };
+    let detail;
+    if (date && circle.filled_at) detail = `Your circle is full. First drawing ${date}.`;
+    else if (date) detail = `First drawing no later than ${date}, or sooner if the circle fills.`;
+    else detail = 'First drawing date coming soon.';
+    return { name, status: 'Filling', detail };
   }
   if (circle.status === 'active') {
-    return { name, status: 'Active', detail: date ? `Next drawing ${date}` : 'Next drawing date coming soon', progress: null };
+    return { name, status: 'Active', detail: date ? `Next drawing ${date}.` : 'Next drawing date coming soon.' };
   }
   if (circle.status === 'retired') {
     return {
       name,
       status: 'Retired',
       detail: "This circle's guaranteed drawing has been held. You'll be moved into an active circle as soon as a seat opens.",
-      progress: null,
     };
   }
-  return { name, status: circle.status, detail: '', progress: null };
+  return { name, status: circle.status, detail: '' };
 }

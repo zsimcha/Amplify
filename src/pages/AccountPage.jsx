@@ -96,6 +96,7 @@ const AccountPage = () => {
   const [upcomingEntries, setUpcomingEntries] = useState({});
   const [circleDrawings, setCircleDrawings] = useState({});
   const [resumingId, setResumingId] = useState(null);
+  const [isAdmin, setIsAdmin] = useState(false);
 
   const [changePlanId, setChangePlanId] = useState(null); // sub whose plan-picker is open
   const [pendingTier, setPendingTier] = useState(null);   // tier selected, awaiting confirm
@@ -146,7 +147,7 @@ const AccountPage = () => {
     // RLS restricts this to rows where user_id = auth.uid().
     const { data, error } = await supabase
       .from('Subscriptions')
-      .select('id, tier, status, circle_id, display_name, is_anonymous, phone, address, city, state, zip_code, created_at, communities(name), circles(circle_number, status, current_members, filled_at)')
+      .select('id, tier, status, circle_id, display_name, is_anonymous, phone, address, city, state, zip_code, created_at, communities(name), circles(circle_number, status, filled_at)')
       .order('created_at', { ascending: true });
     if (error) {
       setSubsError('Could not load your membership. Please refresh the page.');
@@ -180,6 +181,16 @@ const AccountPage = () => {
       }
     }
   }, []);
+
+  // Admins get a link to the dashboard. Purely a convenience: /admin and the
+  // data behind it are protected server-side.
+  useEffect(() => {
+    if (!user) return;
+    (async () => {
+      const { data } = await supabase.rpc('is_admin');
+      setIsAdmin(data === true);
+    })();
+  }, [user]);
 
   useEffect(() => {
     if (user) fetchSubscriptions();
@@ -437,12 +448,19 @@ const AccountPage = () => {
             <p className="text-xs font-bold uppercase tracking-[0.3em] text-slate-400 mb-2">My Account</p>
             <h1 className="text-3xl md:text-4xl font-semibold text-indigo-950 tracking-tight">Welcome back.</h1>
           </div>
-          <button
-            onClick={handleSignOut}
-            className="inline-flex items-center gap-2 text-slate-500 font-bold hover:text-indigo-900 transition-colors uppercase tracking-widest text-[0.625rem] md:text-xs"
-          >
-            <LogOut size={14} /> Sign Out
-          </button>
+          <div className="flex items-center gap-5">
+            {isAdmin && (
+              <Link to="/admin" className="inline-flex items-center gap-2 text-indigo-600 font-bold hover:text-indigo-900 transition-colors uppercase tracking-widest text-[0.625rem] md:text-xs">
+                <ShieldCheck size={14} /> Admin
+              </Link>
+            )}
+            <button
+              onClick={handleSignOut}
+              className="inline-flex items-center gap-2 text-slate-500 font-bold hover:text-indigo-900 transition-colors uppercase tracking-widest text-[0.625rem] md:text-xs"
+            >
+              <LogOut size={14} /> Sign Out
+            </button>
+          </div>
         </div>
 
         {/* ============ MEMBERSHIP ============ */}
@@ -497,11 +515,6 @@ const AccountPage = () => {
                             <span className="text-[0.5625rem] font-black uppercase tracking-widest px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-500">{info.status}</span>
                           </div>
                           <p className="text-[0.6875rem] md:text-xs text-slate-500 font-medium mt-1 leading-relaxed">{info.detail}</p>
-                          {info.progress !== null && (
-                            <div className="mt-2 h-1.5 rounded-full bg-slate-200 overflow-hidden" role="progressbar" aria-valuemin={0} aria-valuemax={400} aria-valuenow={Math.round(info.progress * 400)} aria-label={`${info.name} members`}>
-                              <div className="h-full bg-indigo-600 rounded-full" style={{ width: `${Math.max(2, Math.round(info.progress * 100))}%` }} />
-                            </div>
-                          )}
                         </div>
                       );
                     })()}
